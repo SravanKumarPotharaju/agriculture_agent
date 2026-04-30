@@ -62,10 +62,8 @@ def query(request: QueryRequest):
     try:
         rag_url = f"{RAG_BASE_URL}/query"
         payload = {
-            "question":     request.question,
-            "top_k":        request.top_k,
-            "chat_id":      request.chat_id,
-            "phone_number": request.phone_number,
+            "question": request.question,
+            "top_k":    request.top_k,
         }
 
         print(f"\n[RAG] Calling  : {rag_url}")
