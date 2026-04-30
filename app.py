@@ -6,6 +6,7 @@ and returns the answer with sources.
 """
 
 import os
+import time
 import httpx
 from typing import List
 
@@ -18,8 +19,12 @@ from dotenv import load_dotenv
 # ============================================================
 load_dotenv()
 
-RAG_BASE_URL = os.getenv("RAG_BASE_URL", "https://rag-service-ee9t.onrender.com")
-RAG_TIMEOUT  = float(os.getenv("RAG_TIMEOUT", "60"))
+RAG_BASE_URL  = os.getenv("RAG_BASE_URL")
+if not RAG_BASE_URL:
+    raise RuntimeError("RAG_BASE_URL is not set in .env")
+RAG_TIMEOUT   = float(os.getenv("RAG_TIMEOUT", "60"))
+RAG_RETRIES   = int(os.getenv("RAG_RETRIES", "3"))
+RAG_RETRY_DELAY = float(os.getenv("RAG_RETRY_DELAY", "2"))
 
 # ============================================================
 # FastAPI App
@@ -56,18 +61,34 @@ def query(request: QueryRequest):
 
     try:
         rag_url = f"{RAG_BASE_URL}/query"
-        payload = {"question": request.question, "top_k": request.top_k}
+        payload = {
+            "question":     request.question,
+            "top_k":        request.top_k,
+            "chat_id":      request.chat_id,
+            "phone_number": request.phone_number,
+        }
 
         print(f"\n[RAG] Calling  : {rag_url}")
         print(f"[RAG] Payload  : {payload}")
 
-        with httpx.Client(timeout=RAG_TIMEOUT) as client:
-            response = client.post(rag_url, json=payload)
+        data = None
+        for attempt in range(1, RAG_RETRIES + 1):
+            with httpx.Client(timeout=RAG_TIMEOUT) as client:
+                response = client.post(rag_url, json=payload)
 
-        print(f"[RAG] Status   : {response.status_code}")
-        response.raise_for_status()
+            print(f"[RAG] Status   : {response.status_code} (attempt {attempt}/{RAG_RETRIES})")
+            response.raise_for_status()
 
-        data = response.json()
+            data = response.json()
+            answer = data.get("answer", "")
+
+            if answer and "no answer could be generated" not in answer.lower():
+                break
+
+            print(f"[RAG] Empty answer on attempt {attempt}, retrying in {RAG_RETRY_DELAY}s...")
+            if attempt < RAG_RETRIES:
+                time.sleep(RAG_RETRY_DELAY)
+
         print(f"[RAG] Raw keys : {list(data.keys())}")
 
         answer      = data.get("answer", "No answer returned from RAG service.")
