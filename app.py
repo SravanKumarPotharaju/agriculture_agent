@@ -1,59 +1,41 @@
 """
 AgriGPT Backend — Direct RAG Service Proxy
-
-Receives questions from the frontend, forwards them to the RAG service,
-and returns the answer with sources.
 """
 
 import os
 import time
 import httpx
-from typing import List
+from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
-# ============================================================
-# Environment
-# ============================================================
 load_dotenv()
 
-RAG_BASE_URL  = os.getenv("RAG_BASE_URL")
+RAG_BASE_URL    = os.getenv("RAG_BASE_URL")
 if not RAG_BASE_URL:
     raise RuntimeError("RAG_BASE_URL is not set in .env")
-RAG_TIMEOUT   = float(os.getenv("RAG_TIMEOUT", "60"))
-RAG_RETRIES   = int(os.getenv("RAG_RETRIES", "3"))
+RAG_TIMEOUT     = float(os.getenv("RAG_TIMEOUT", "60"))
+RAG_RETRIES     = int(os.getenv("RAG_RETRIES", "3"))
 RAG_RETRY_DELAY = float(os.getenv("RAG_RETRY_DELAY", "2"))
 
-# ============================================================
-# FastAPI App
-# ============================================================
 app = FastAPI(title="AgriGPT Agent")
 
 
-# ============================================================
-# Models
-# ============================================================
 class QueryRequest(BaseModel):
-    question:     str
-    chat_id:      str = ""
-    phone_number: str = ""
-    top_k:        int = 5
+    question: str
+    top_k:    int = 5
+    chat_id:  Optional[str] = None   # ← was missing, caused AttributeError
 
 
 class QueryResponse(BaseModel):
     answer:  str
     sources: List[str] = []
-    chat_id: str = ""
 
 
-# ============================================================
-# Query Endpoint
-# ============================================================
 @app.post("/query", response_model=QueryResponse)
 def query(request: QueryRequest):
-    """Forward question to RAG service and return answer with sources."""
     print(f"\n{'='*50}")
     print(f"[REQUEST] question : {request.question}")
     print(f"[REQUEST] chat_id  : {request.chat_id}")
@@ -61,10 +43,7 @@ def query(request: QueryRequest):
 
     try:
         rag_url = f"{RAG_BASE_URL}/query"
-        payload = {
-            "question": request.question,
-            "top_k":    request.top_k,
-        }
+        payload = {"question": request.question, "top_k": request.top_k}
 
         print(f"\n[RAG] Calling  : {rag_url}")
         print(f"[RAG] Payload  : {payload}")
@@ -77,7 +56,7 @@ def query(request: QueryRequest):
             print(f"[RAG] Status   : {response.status_code} (attempt {attempt}/{RAG_RETRIES})")
             response.raise_for_status()
 
-            data = response.json()
+            data   = response.json()
             answer = data.get("answer", "")
 
             if answer and "no answer could be generated" not in answer.lower():
@@ -97,7 +76,6 @@ def query(request: QueryRequest):
         print(f"[RAG] sources count: {len(raw_sources)}")
         print(f"[RAG] answer       : {answer[:120]}...")
 
-        # Extract filenames from sources list
         sources = []
         for src in raw_sources:
             if isinstance(src, dict):
@@ -111,27 +89,18 @@ def query(request: QueryRequest):
         print(f"[RAG] final sources: {sources}")
         print(f"{'='*50}\n")
 
-        return QueryResponse(
-            answer=answer,
-            sources=sources,
-            chat_id=request.chat_id,
-        )
+        return QueryResponse(answer=answer, sources=sources)
 
     except httpx.TimeoutException:
-        print(f"[RAG] ERROR: Timed out after {RAG_TIMEOUT}s waiting for {RAG_BASE_URL}")
         raise HTTPException(status_code=504, detail="RAG service timed out. Please try again.")
     except httpx.HTTPStatusError as e:
-        print(f"[RAG] ERROR: HTTP {e.response.status_code} from RAG service")
-        print(f"[RAG] Response body: {e.response.text[:300]}")
+        print(f"[RAG] ERROR: HTTP {e.response.status_code} — {e.response.text[:300]}")
         raise HTTPException(status_code=502, detail=f"RAG service returned error: {e.response.status_code}")
     except Exception as exc:
         import traceback; traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-# ============================================================
-# Entry Point
-# ============================================================
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8030)
